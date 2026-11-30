@@ -1,0 +1,6 @@
+{% extends 'pdf/base.html.twig' %}
+{% block content %}
+    <h1>{{ page.title|e }}</h1>
+    {% if page.header.description %}<p class="description">{{ page.header.description|e }}</p>{% endif %}
+    {{ export_content|raw }}
+{% endblock %}

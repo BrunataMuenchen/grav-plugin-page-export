@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="{{ grav.language.getActive|default('de')|e('html_attr') }}">
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:">
+    <title>{{ page.title|e }}</title>
+    <style>
+        {{ export_page_css|raw }}
+        body { font: 10.5pt/1.5 sans-serif; color: #222; overflow-wrap: anywhere; }
+        h1, h2, h3, h4 { color: #004c94; break-after: avoid; }
+        h1 { font-size: 22pt; } h2 { font-size: 16pt; } h3 { font-size: 12pt; }
+        img { max-width: 100%; height: auto; }
+        table { border-collapse: collapse; width: 100%; font-size: 9pt; }
+        th, td { border: 1px solid #ccc; padding: 5pt; vertical-align: top; }
+        thead { display: table-header-group; }
+        tr, img { break-inside: avoid; }
+        pre { white-space: pre-wrap; padding: 8pt; background: #f3f4f6; }
+        code { font-family: monospace; }
+        blockquote, .doc-callout { border-left: 3pt solid #1898d5; margin: 10pt 0; padding: 4pt 10pt; }
+        a { color: #004c94; }
+        .description { color: #555; }
+        .doc-accordion-content, .doc-tab-panel { display: block !important; height: auto !important; }
+        .doc-tabs-nav { display: none; }
+        .doc-accordion-trigger { border: 0; background: none; font-size: 12pt; font-weight: bold; }
+    </style>
+    {% if export_styles %}<style>{{ export_styles|raw }}</style>{% endif %}
+    {% block styles %}{% endblock %}
+</head>
+<body>{% block content %}{% endblock %}</body>
+</html>

@@ -1,0 +1,269 @@
+name: Page Export
+type: plugin
+slug: page-export
+version: 0.1.0
+description: Asynchroner PDF-Seitenexport mit Gotenberg
+icon: file-pdf-o
+author:
+  name: Brunata
+dependencies:
+  - { name: grav, version: '>=2.0.0' }
+  - { name: api, version: '>=1.0.0' }
+form:
+  validation: loose
+  fields:
+    enabled:
+      type: toggle
+      label: Plugin aktivieren
+      highlight: 1
+      options: { 1: Aktiviert, 0: Deaktiviert }
+      validate: { type: bool }
+    general:
+      type: section
+      title: Allgemein
+      underline: true
+      fields:
+        background.php_binary:
+          type: text
+          label: PHP-CLI-Pfad
+          help: Leer für automatische Erkennung; bei Bedarf absoluter Pfad, zum Beispiel /usr/bin/php. Kein PHP-FPM.
+    gotenberg_connection:
+      type: section
+      title: Gotenberg – Verbindung
+      underline: true
+      fields:
+        gotenberg.url:
+          type: text
+          label: Dienst-URL
+          help: Vertrauenswürdiger interner Dienst, zum Beispiel http://gotenberg:3000
+        gotenberg.username:
+          type: text
+          label: Basic-Auth-Benutzer
+        gotenberg.password:
+          type: password
+          label: Basic-Auth-Passwort
+        gotenberg.connect_timeout:
+          type: number
+          label: Verbindungszeitlimit (s)
+          validate: { type: int, min: 1, max: 30 }
+        gotenberg.timeout:
+          type: number
+          label: Konvertierungszeitlimit (s)
+          validate: { type: int, min: 1, max: 300 }
+    queue_limits:
+      type: section
+      title: Aufträge – Aufbewahrung und Limits
+      underline: true
+      fields:
+        queue.ttl:
+          type: number
+          label: Aufbewahrungszeit (s)
+          help: Ab Erstellung; betrifft Eingabe, Status und PDF. Keine Wiederverwendung von PDFs.
+          validate: { type: int, min: 60, max: 3600 }
+        queue.max_jobs:
+          type: number
+          label: Max. Aufträge
+          validate: { type: int, min: 1, max: 1000 }
+        queue.max_jobs_per_user:
+          type: number
+          label: Max. Aufträge je Benutzer
+          validate: { type: int, min: 1, max: 100 }
+        queue.max_html_bytes:
+          type: number
+          label: Max. HTML-Größe (Bytes)
+          help: Einschließlich eingebetteter Bilder und CSS-Dateien.
+          validate: { type: int, min: 1024, max: 52428800 }
+        queue.max_pdf_bytes:
+          type: number
+          label: Max. PDF-Größe (Bytes)
+          validate: { type: int, min: 1024, max: 104857600 }
+    pdf_paper:
+      type: section
+      title: Gotenberg – Papier und Seiten
+      underline: true
+      text: Alle Felder sind optional. Leer bedeutet Gotenberg-Standard; Nein ist ein expliziter Wert.
+      fields:
+        pdf.format:
+          type: select
+          label: Papierformat
+          help: "Gotenberg: paperWidth und paperHeight, aus dem Format berechnet."
+          options:
+            '': Gotenberg-Standard
+            A0: A0
+            A1: A1
+            A2: A2
+            A3: A3
+            A4: A4
+            A5: A5
+            B4: B4
+            B5: B5
+            Letter: Letter
+            Legal: Legal
+            Tabloid: Tabloid
+            custom: Benutzerdefiniert
+        pdf.width:
+          type: text
+          label: Seitenbreite
+          help: "Gotenberg: paperWidth. Überschreibt die Formatbreite, z. B. 210mm oder 8.5in. Ohne Einheit: Millimeter."
+        pdf.height:
+          type: text
+          label: Seitenhöhe
+          help: "Gotenberg: paperHeight. Überschreibt die Formathöhe, z. B. 297mm oder 11in. Ohne Einheit: Millimeter."
+        pdf.landscape:
+          type: select
+          label: Querformat
+          help: "Gotenberg: landscape."
+          options: { '': Gotenberg-Standard, 'true': Ja, 'false': Nein }
+        pdf.prefer_css_page_size:
+          type: select
+          label: CSS-Seitengröße bevorzugen
+          help: "Gotenberg: preferCssPageSize. Eigene @page-Regeln erhalten Vorrang vor dem Papierformat."
+          options: { '': Gotenberg-Standard, 'true': Ja, 'false': Nein }
+        pdf.single_page:
+          type: select
+          label: Einzelseite
+          help: "Gotenberg: singlePage. Druckt den gesamten Inhalt auf einer Seite; die Höhe richtet sich nach dem Inhalt."
+          options: { '': Gotenberg-Standard, 'true': Ja, 'false': Nein }
+        pdf.native_pages:
+          type: text
+          label: Seitenauswahl
+          help: "Gotenberg: nativePages (Gotenberg 9). Zum Beispiel 1-5, 8, 11-13. Seiten außerhalb des Dokuments führen zu einem Fehler."
+    pdf_margins:
+      type: section
+      title: Gotenberg – Seitenränder
+      underline: true
+      text: Optional; mm, cm, in, pt, px oder pc. Zahlen ohne Einheit sind Millimeter. Eigene CSS-@page-Regeln können die Ränder überschreiben.
+      fields:
+        pdf.margin_top:
+          type: text
+          label: Oben
+          help: "Gotenberg: marginTop."
+        pdf.margin_right:
+          type: text
+          label: Rechts
+          help: "Gotenberg: marginRight."
+        pdf.margin_bottom:
+          type: text
+          label: Unten
+          help: "Gotenberg: marginBottom."
+        pdf.margin_left:
+          type: text
+          label: Links
+          help: "Gotenberg: marginLeft."
+    pdf_rendering:
+      type: section
+      title: Gotenberg – Darstellung und CSS
+      underline: true
+      fields:
+        pdf.scale:
+          type: number
+          label: Druckskalierung
+          help: "Gotenberg: scale. 0.1 bis 2; 1 entspricht 100 Prozent."
+          validate: { type: number, min: 0.1, max: 2, required: false }
+        pdf.print_background:
+          type: select
+          label: Seitenhintergrund drucken
+          help: "Gotenberg: printBackground."
+          options: { '': Gotenberg-Standard, 'true': Ja, 'false': Nein }
+        pdf.omit_background:
+          type: select
+          label: Transparenter Hintergrund
+          help: "Gotenberg: omitBackground. Für transparente PDFs zusätzlich „Seitenhintergrund drucken“ aktivieren."
+          options: { '': Gotenberg-Standard, 'true': Ja, 'false': Nein }
+        pdf.emulated_media_type:
+          type: select
+          label: CSS-Medientyp
+          help: "Gotenberg: emulatedMediaType."
+          options: { '': Gotenberg-Standard, print: Druck, screen: Bildschirm }
+        pdf.emulated_media_features:
+          type: array
+          label: CSS-Medienmerkmale
+          help: "Gotenberg: emulatedMediaFeatures (Gotenberg 9). Schlüssel-Wert-Paare, zum Beispiel prefers-color-scheme: dark."
+        pdf.stylesheets:
+          type: array
+          label: Zusätzliche CSS-Dateien
+          value_only: true
+          help: "Optional; theme://css/export.css oder user://assets/pdf.css. Listenreihenfolge nach dem Basis-CSS; keine externen URLs."
+    pdf_structure:
+      type: section
+      title: Gotenberg – Dokumentstruktur
+      underline: true
+      fields:
+        pdf.native_bookmarks:
+          type: select
+          label: Lesezeichen
+          help: "Gotenberg: nativeBookmarks (Gotenberg 9). Erzeugt Lesezeichen aus Überschriften und aktiviert zugleich die PDF-Struktur für Screenreader. Bei älteren Diensten leer lassen."
+          options: { '': Gotenberg-Standard, 'true': Ja, 'false': Nein }
+        pdf.native_tagged_pdf:
+          type: select
+          label: PDF-Struktur für Screenreader
+          help: "Gotenberg: nativeTaggedPdf (Gotenberg 9). Bei älteren Diensten leer lassen."
+          options: { '': Gotenberg-Standard, 'true': Ja, 'false': Nein }
+    pdf_wait:
+      type: section
+      title: Gotenberg – Warten auf die Seite
+      underline: true
+      text: Optional; für den statischen Snapshot normalerweise unnötig. JavaScript bleibt aus Sicherheitsgründen deaktiviert. Wartebedingungen können bis zum Dienst-Zeitlimit blockieren.
+      fields:
+        pdf.wait_delay:
+          type: text
+          label: Wartezeit
+          help: "Gotenberg: waitDelay. Zum Beispiel 500ms oder 2s; muss kürzer als das API-Zeitlimit von Gotenberg sein."
+        pdf.wait_for_selector:
+          type: text
+          label: CSS-Selektor
+          help: "Gotenberg: waitForSelector (Gotenberg 9). Wartet auf ein sichtbares Element mit diesem Selektor."
+        pdf.wait_for_expression:
+          type: text
+          label: JavaScript-Bedingung
+          help: "Gotenberg: waitForExpression. Wartet, bis der Ausdruck wahr ist. Nur sinnvoll, wenn der Betreiber JavaScript im Dienst und in einer eigenen Vorlage ausdrücklich erlaubt."
+        pdf.wait_for_window_status:
+          type: text
+          label: Fensterstatus
+          help: "Gotenberg: waitForWindowStatus (Gotenberg 9). Wartet, bis window.status diesen Wert erreicht."
+        pdf.skip_network_idle_event:
+          type: select
+          label: Netzwerk-Leerlauf überspringen
+          help: "Gotenberg: skipNetworkIdleEvent. Ja druckt, ohne auf vollständigen Netzwerk-Leerlauf zu warten."
+          options: { '': Gotenberg-Standard, 'true': Ja, 'false': Nein }
+        pdf.skip_network_almost_idle_event:
+          type: select
+          label: Beinahe-Leerlauf überspringen
+          help: "Gotenberg: skipNetworkAlmostIdleEvent. Ja druckt, ohne auf weitgehenden Netzwerk-Leerlauf zu warten."
+          options: { '': Gotenberg-Standard, 'true': Ja, 'false': Nein }
+    pdf_errors:
+      type: section
+      title: Gotenberg – Fehlerbedingungen
+      underline: true
+      text: Optional; Listen werden als JSON übermittelt.
+      fields:
+        pdf.fail_on_http_status_codes:
+          type: array
+          label: HTTP-Fehlercodes
+          value_only: true
+          help: "Gotenberg: failOnHttpStatusCodes. Bei diesen Statuscodes abbrechen, z. B. 404 oder 499 für alle 4xx-Status. Verfügbarkeit abhängig von der Dienstversion."
+        pdf.fail_on_resource_http_status_codes:
+          type: array
+          label: Ressourcen-Fehlercodes
+          value_only: true
+          help: "Gotenberg: failOnResourceHttpStatusCodes. Bei diesen HTTP-Statuscodes geladener Ressourcen abbrechen. Verfügbarkeit abhängig von der Dienstversion."
+        pdf.ignore_resource_http_status_domains:
+          type: array
+          label: Ausgenommene Domains
+          value_only: true
+          help: "Gotenberg: ignoreResourceHttpStatusDomains. Diese Domains von der Ressourcen-Statusprüfung ausnehmen. Verfügbarkeit abhängig von der Dienstversion."
+        pdf.fail_on_resource_loading_failed:
+          type: select
+          label: Bei Ladefehlern abbrechen
+          help: "Gotenberg: failOnResourceLoadingFailed. Bei Netzwerk-Ladefehlern von Ressourcen abbrechen. Verfügbarkeit abhängig von der Dienstversion."
+          options: { '': Gotenberg-Standard, 'true': Ja, 'false': Nein }
+        pdf.fail_on_console_exceptions:
+          type: select
+          label: Bei JavaScript-Fehlern abbrechen
+          help: "Gotenberg: failOnConsoleExceptions. Verfügbarkeit abhängig von der Dienstversion."
+          options: { '': Gotenberg-Standard, 'true': Ja, 'false': Nein }
+        pdf.fail_on_console_message_types:
+          type: array
+          label: Konsolen-Fehlertypen
+          value_only: true
+          help: "Gotenberg: failOnConsoleMessageTypes (Gotenberg 9). Bei diesen Konsolenmeldungen abbrechen. Mögliche Werte: log, debug, info, warning, error, assert."

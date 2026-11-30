@@ -1,0 +1,17 @@
+enabled: true
+background:
+  php_binary: ''
+gotenberg:
+  url: 'http://gotenberg:3000'
+  username: ''
+  password: ''
+  connect_timeout: 5
+  timeout: 60
+queue:
+  ttl: 900
+  max_jobs: 100
+  max_jobs_per_user: 5
+  max_html_bytes: 10485760
+  max_pdf_bytes: 52428800
+pdf:
+  stylesheets: []
