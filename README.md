@@ -1,22 +1,42 @@
-# Page Export für Grav
+# Page Export for Grav
 
-Asynchroner Export einzelner veröffentlichter Grav-Seiten über **Gotenberg 8/9**.
-Keine Änderungen am Theme erforderlich; noch keine Frontend-Schaltfläche.
+Export individual published Grav pages to PDF asynchronously using **Gotenberg 8/9**.
+No theme changes are required. The plugin provides an API, but no frontend export button.
+Child pages are not included automatically.
 
-## Installation
+## Requirements
 
-1. Diesen Ordner als `user/plugins/page-export` installieren.
-2. Grav 2, das aktivierte `api`-Plugin und PHP mit cURL, DOM und Fileinfo bereitstellen.
-3. Gotenberg intern betreiben und die Verbindung unter **Plugins → Page Export** konfigurieren.
-4. PHP-CLI, `nohup` und erlaubtes `exec()` im Webprozess bereitstellen (siehe unten).
-5. Nach Installation/Änderung von API-Routen Gravs Routen-Cache mit `bin/grav clear` leeren.
+- Grav **2.0.0 or later** and the enabled **API plugin (1.0.0 or later)**.
+  The installed API version must support `onApiCollectPublicRoutes` with
+  method-specific entries and optional authentication.
+- PHP with the cURL, DOM and Fileinfo extensions, for both web requests and CLI.
+- A POSIX host with `nohup`, an executable PHP CLI binary and `exec()` enabled
+  in the web process.
+- A reachable, trusted Gotenberg 8 or 9 service. Some optional PDF settings require
+  newer Gotenberg parameters; see [PDF layout](#pdf-layout).
+- Write access to Grav's data and log directories. Web and CLI processes must run
+  as the same UID and share the same local filesystem. Distributed/NFS queues are
+  not supported.
 
-Beispiel für `user/config/plugins/page-export.yaml`:
+The host or container must allow child processes to continue after the web request
+ends. No persistent worker or Grav scheduler job is required.
+
+## Installation and configuration
+
+1. Install this directory as `user/plugins/page-export`.
+2. Enable the API and Page Export plugins.
+3. Run Gotenberg on a protected internal service and configure its connection under
+   **Plugins → Page Export**, or in `user/config/plugins/page-export.yaml`.
+4. Check the [security requirements](#security) before exposing the export API.
+5. Run `bin/grav clear` after installation or changes to API routes to clear Grav's
+   route cache.
+
+The following configuration matches the bundled defaults:
 
 ```yaml
 enabled: true
 background:
-  php_binary: '' # Automatisch erkennen oder absoluter PHP-CLI-Pfad
+  php_binary: '' # Auto-detect, or set an absolute PHP CLI path
 gotenberg:
   url: 'http://gotenberg:3000'
   username: ''
@@ -33,91 +53,272 @@ pdf:
   stylesheets: []
 ```
 
-URL und Zugangsdaten sind ausschließlich Betreiber-Konfiguration, keine API-Parameter.
-HTTPS-Zertifikate werden überprüft; Redirects werden nicht verfolgt.
-Gravs übliche umgebungsspezifische Konfigurationsmechanismen können verwendet werden.
-Basic Auth nur über HTTPS oder ein geschütztes internes Netz verwenden.
+Timeouts and TTL are in seconds; size limits are in bytes. The effective TTL is
+clamped to 60–3600 seconds, the connection timeout to 1–30 seconds, and the
+conversion request timeout to 1–300 seconds. HTML size includes embedded images
+and CSS. Queue limits count retained jobs, including completed and failed jobs,
+not just pending conversions.
 
-## PDF-Layout und zusätzliche CSS-Dateien
+The service URL and credentials are operator configuration only, never API
+parameters. HTTPS certificates are verified and redirects are not followed.
+Use Basic Auth only over HTTPS or a protected internal network. Grav's normal
+environment-specific configuration mechanisms are supported.
 
-Alle Optionen unter `pdf` sind auch unter **Plugins → Page Export** einstellbar.
-Sie gelten global für neue Exporte und sind keine frei wählbaren API-Parameter.
-Die Felder sind nach Papier/Seiten, Rändern, Darstellung/CSS, Dokumentstruktur,
-Wartebedingungen und Fehlerbedingungen gruppiert.
+## How exports work
 
-**Alles ist optional:** Nicht gesetzte Felder, `null`, leere Texte und leere Listen
-werden nicht an Gotenberg gesendet. Bei Ja/Nein-Feldern stehen
-**Gotenberg-Standard**, **Ja** und **Nein** zur Wahl. Explizites `false` und
-ein Rand von `0` werden dagegen übertragen. Das Basislayout erzwingt keine
-`@page`-Größe und keine Seitenränder mehr. Ohne eigene Vorgaben gelten die
-Standardwerte der installierten Gotenberg-Version (laut aktueller Dokumentation
-Letter, Hochformat, Ränder 0.39in, Skalierung 1, kein Seitenhintergrund).
-Bereits gespeicherte Betreiber-Einstellungen bleiben explizite Vorgaben;
-zum Zurücksetzen die entsprechenden YAML-Schlüssel entfernen oder im Admin leeren.
+```text
+POST export → 202 + job ID
+                  ↓
+    detached CLI process → Gotenberg → temporary PDF
+                  ↓
+GET status → ready → GET PDF → 200 application/pdf
+```
 
-Die Parameter orientieren sich an der
-[Chromium-Dokumentation](https://gotenberg.dev/docs/chromium/convert-markdown).
-Der Export verwendet weiterhin die HTML-Route, da Grav Markdown/Shortcodes
-vorher im berechtigten Benutzerkontext rendert. Die Chromium-Druckparameter sind
-für beide Routen vorgesehen. Die verlinkte Dokumentation beschreibt **Gotenberg 9**:
-Insbesondere `native_pages`, `native_bookmarks`, `native_tagged_pdf`,
-`emulated_media_features`, `wait_for_selector`, `wait_for_window_status` und
-`fail_on_console_message_types` nur mit einem Dienst verwenden, der die jeweiligen
-Parameternamen unterstützt. Es erfolgt keine automatische Versionsabfrage.
+The POST request checks page access and renders Markdown/shortcodes into a
+sanitized HTML snapshot in the requesting user's context. This local preparation
+still happens during the web request. The web API never contacts Gotenberg:
+Chromium/PDF conversion runs only in a detached CLI process started immediately
+for that job.
 
-- **Papierformat:** `A0`–`A5`, `B4`, `B5`, `Letter`, `Legal`, `Tabloid` oder
-  `custom`. Das Format wird für Gotenberg-8-Kompatibilität als Breite/Höhe
-  übertragen. `width` und `height` können jeweils unabhängig davon eine
-  Dimension überschreiben; `custom` allein setzt noch keine Maße.
-  `landscape: true` aktiviert Querformat.
-- **Längen:** `width`, `height` und Ränder akzeptieren `mm`, `cm`, `in`, `pt`,
-  `px` oder `pc`, zum Beispiel `210mm` oder `8.5in`. Zahlen **ohne Einheit sind
-  im Plugin weiterhin Millimeter**, anders als bei direkten Gotenberg-Aufrufen.
-  Intern werden die Werte in Zoll umgerechnet. Höchstmaß: 2000mm;
-  Seitenmaße müssen positiv sein.
-- **Seitenränder:** `margin_top`, `margin_right`, `margin_bottom`, `margin_left`
-  sind unabhängig optional, mindestens 0. Sie müssen zum gewählten Format passen.
-- **Skalierung:** `scale` von 0.1 bis 2, beispielsweise `0.9` für 90 Prozent.
-- **Hintergründe:** `print_background` druckt den Seitenhintergrund von `html`
-  und `body`; `omit_background` entfernt den weißen Standardhintergrund.
-  Für transparente PDFs laut Dokumentation beide aktivieren.
-- **CSS-Seitengröße:** Bei `prefer_css_page_size: true` darf eine eigene
-  `@page`-Regel die Seitengröße überschreiben. Bei `false` verwendet Chromium das
-  konfigurierte Papierformat und passt CSS-Seiten gegebenenfalls daran an.
-  CSS-`@page`-Seitenränder können unabhängig davon eigene Ränder vorgeben.
-- **Seitenwahl:** `single_page` erzeugt eine Seite in Inhaltshöhe;
-  `native_pages` wählt beispielsweise `'1-5, 8, 11-13'` aus.
-- **Medien:** `emulated_media_type` ist `print` oder `screen`.
-  `emulated_media_features` ist eine Zuordnung, beispielsweise
-  `{prefers-color-scheme: dark}`.
-- **Struktur:** `native_bookmarks` erzeugt Lesezeichen aus Überschriften und
-  aktiviert laut Gotenberg zugleich Tags; `native_tagged_pdf` steuert die
-  PDF-Struktur für Screenreader.
-- **Warten:** `wait_delay` (z. B. `500ms`, `2s`), `wait_for_selector`,
-  `wait_for_expression`, `wait_for_window_status`, `skip_network_idle_event`
-  und `skip_network_almost_idle_event`. Für statische Snapshots meist unnötig.
-  Die Bedingungen laufen gegen das Gotenberg-Zeitlimit; `wait_delay` muss kürzer
-  sein. JavaScript wird durch diese Optionen **nicht aktiviert**.
-- **Fehler:** `fail_on_http_status_codes`, `fail_on_resource_http_status_codes`,
-  `ignore_resource_http_status_domains` und `fail_on_console_message_types`
-  sind Listen, die als JSON übertragen werden. Konsolentypen: `log`, `debug`,
-  `info`, `warning`, `error`, `assert`. Statuscodes sind 100–599; beispielsweise
-  steht `499` für alle 4xx. `fail_on_resource_loading_failed` und
-  `fail_on_console_exceptions` sind optionale Ja/Nein-Parameter.
+The web request waits up to five seconds for PHP/Grav startup acknowledgement,
+**not** for conversion or a busy worker's job lock. Neither `onShutdown` nor
+`fastcgi_finish_request()` is used.
 
-Nicht durchgereicht werden beliebige Formfelder, Cookies, HTTP-Zugangsdaten,
-`downloadFrom`, Archive oder `stages`. Netzwerk-/Dateizugriffe bleiben beschränkt,
-und die Antwort muss weiterhin genau ein PDF sein. Separate Uploads für
-`header.html`/`footer.html` sind derzeit nicht Teil dieser Konfiguration.
+### Retention, not a PDF cache
 
-Beispiel für Theme-CSS und ein zusätzliches Drucklayout:
+Every POST creates a new job, even for the same page. There is no PDF reuse and
+no synchronous fallback. Input, status and output are stored as short-lived job
+files in `user/data/page-export/`.
+
+The TTL starts when the job is created, including any waiting time. Expired jobs
+immediately become inaccessible through the API. Expired files are cleaned up
+when new jobs are admitted or a worker runs, provided the job is not locked.
+There is no timed cleanup without further activity. HTML input is normally
+removed as soon as processing finishes.
+
+The plugin's JSON and PDF responses set `Cache-Control: private, no-store, max-age=0`.
+Repeated downloads of the same job are allowed within its TTL. A PDF is a snapshot,
+not a live view of later page edits.
+
+### Background process
+
+Each successful POST dispatches the existing CLI command for its job from the
+Grav root directory:
+
+```sh
+/usr/bin/php bin/plugin page-export worker --once --job=<job-id> --env=<grav-environment>
+```
+
+PHP CLI is detected using Symfony's `PhpExecutableFinder`. Set
+`background.php_binary` to an absolute path if detection fails. It must point to
+PHP CLI, not `php-fpm` or `php-cgi`. The current Grav environment is passed when
+available so the worker uses the corresponding configuration.
+
+Command arguments are shell-escaped, all standard streams are redirected, and
+`nohup` protects the process from SIGHUP. A container restart or SIGKILL can still
+interrupt an export. There is no automatic retry or scheduler fallback.
+
+The worker acknowledges successful bootstrap through a file in the job directory.
+If dispatch fails or no acknowledgement arrives within five seconds, the API
+returns **503** and marks the job `failed`, unless a worker has already claimed
+or completed it. Early PHP/Grav startup errors go to `logs/page-export-worker.log`.
+
+A non-blocking per-job lock prevents duplicate processing. An orphaned `processing`
+job is marked as failed on a subsequent status/download request or worker run,
+rather than converted again. Status/download requests also detect a job whose
+worker acknowledged startup but died before claiming it. Create a new export to retry.
+
+No systemd/Supervisor worker is needed, and the plugin registers no Grav scheduler
+job. The CLI still supports persistent polling when invoked without `--once` or
+`--job`, but normal API exports do not require it.
+
+## API
+
+Paths below are relative to the configured API prefix, normally `/api/v1`.
+
+### Authentication and page access
+
+The export endpoints allow anonymous requests without a separate public-route
+opt-in. A frontend login is sufficient for protected pages the user can access;
+backend permissions such as `api.access` or `api.pages.read` are not required.
+If an API key is supplied, its scopes must still allow `api.pages.read`.
+The API plugin handles optional authentication and its normal rate limiting.
+
+Only **published, routable pages** can be exported. Access follows frontend
+`access:` rules in the page header, not backend editing rules under `permissions:`.
+When available, the Login service's `isUserAuthorizedForPage()` is used, including
+additional authorization hooks. Without that service, the plugin checks header
+rules itself rather than allowing protected pages by default.
+
+The fallback supports flat and nested rules and permission lists, with Grav's OR
+semantics and explicit `true`/`false` values. It uses `user.authorize()`, including
+group permissions. If `plugins.login.parent_acl` or the page's `login.parent_acl`
+is enabled and the page has no rules, the nearest ancestor's rules are used.
+Page publication, routability and access are checked again on **every** status
+and download request.
+
+Jobs belong to the authenticated, authorized user's username. Anonymous jobs
+belong to a random export-only session cookie, `page_export_owner`, with
+`HttpOnly`, `SameSite=Strict`, and `Secure` when the request uses HTTPS.
+Anonymous status and download requests must send the same cookie. Knowing a job
+ID is not enough, and anonymous retrieval does not work without cookies.
+
+For guests, `queue.max_jobs_per_user` applies per export cookie; the global limit
+still applies to everyone. Use additional IP-based rate limiting at the reverse
+proxy to mitigate cookie rotation and deliberate overload.
+
+### Create an export
+
+```http
+POST /api/v1/page-export
+Content-Type: application/json
+
+{"route":"/knowledge/example","lang":"en"}
+```
+
+`route` must be a local page route starting with a single `/`, without a query
+string or fragment. `lang` is optional; a non-empty value must be a configured
+Grav language with multilingual support enabled.
+
+POST requires `Content-Type: application/json`. Browser requests with a foreign
+`Origin` or `Sec-Fetch-Site: cross-site` are rejected as CSRF protection, even if
+the API's CORS configuration would otherwise allow them.
+
+Example response (the initial response reports the queued job even if processing
+has already started):
+
+```http
+HTTP/1.1 202 Accepted
+Retry-After: 2
+Cache-Control: private, no-store, max-age=0
+
+{"id":"0123456789abcdef0123456789abcdef","state":"queued","created_at":1795430000,"expires_at":1795430900}
+```
+
+`created_at` and `expires_at` are Unix timestamps in seconds.
+
+| Status | Meaning |
+| --- | --- |
+| 400 | Invalid input or unsupported content type |
+| 403 | Export disabled, page access denied, insufficient API-key scope, or cross-origin request |
+| 404 | Page missing, unpublished or not routable |
+| 413 | HTML, embedded images or CSS exceed the size limit |
+| 429 | Queue busy, global limit reached or owner limit reached; includes `Retry-After: 5` |
+| 503 | Invalid Gotenberg/PDF configuration or background worker startup failure |
+
+Authentication failures may also be handled by the API plugin before the request
+reaches the export controller. Conversion errors after startup are reported through
+the job's `failed` state, not the initial POST response.
+
+### Check status
+
+```http
+GET /api/v1/page-export/jobs/{id}
+```
+
+Returns HTTP 200 with `id`, `state`, `created_at`, `expires_at`, and `error` on
+failure. States are `queued`, `processing`, `ready`, and `failed`.
+The response includes `Retry-After: 2`. Polling **does not** start conversion.
+
+Expired, unknown or foreign jobs return 404, as do anonymous requests without the
+owning cookie. If the page is no longer available, the request returns 404;
+if page access has been revoked, it returns 403.
+
+### Download the PDF
+
+```http
+GET /api/v1/page-export/jobs/{id}/pdf
+```
+
+| Job condition | Response |
+| --- | --- |
+| `ready` | 200, `Content-Type: application/pdf`, `Content-Disposition: attachment` |
+| Still queued/processing | 202 with job JSON and `Retry-After: 2` |
+| `failed` | 409 with job JSON; create a new export |
+| Expired, unknown or foreign | 404 |
+| Ready job whose PDF file is missing | 410 |
+
+The same ownership and page-access checks apply as for status requests.
+
+## PDF layout
+
+All `pdf` options are also configurable under **Plugins → Page Export**.
+They are global operator settings, not per-request API parameters.
+
+All layout fields are optional: omitted keys, `null`, empty strings and empty
+option lists are not sent to Gotenberg. Boolean controls offer Gotenberg's default,
+Yes and No; explicit `false` and zero margins **are** sent.
+The bundled template imposes no `@page` size or margins.
+
+Without overrides, the installed Gotenberg version's defaults apply. The current
+Gotenberg 9 documentation specifies Letter, portrait, 0.39-inch margins, scale 1,
+and no page background. Previously saved settings remain explicit overrides;
+remove the YAML keys or clear the admin fields to return to service defaults.
+
+The plugin uses Gotenberg's
+[Chromium HTML route](https://gotenberg.dev/docs/chromium/convert-html), not its
+Markdown route: Grav renders Markdown and shortcodes first, in the authorized
+user's context. That documentation describes **Gotenberg 9**. In particular, use
+`native_pages`, `native_bookmarks`, `native_tagged_pdf`, `emulated_media_features`,
+`wait_for_selector`, `wait_for_window_status`, and `fail_on_console_message_types`
+only with a service that supports their corresponding form parameter names.
+The plugin does not detect the Gotenberg version or translate unsupported options.
+
+### Supported options
+
+- **Paper:** `format` accepts `A0`–`A5`, `B4`, `B5`, `Letter`, `Legal`, `Tabloid`,
+  or `custom` (case-sensitive). Formats are sent as width/height for Gotenberg 8
+  compatibility. `width` and `height` independently override dimensions;
+  `custom` alone sets no dimensions. `landscape: true` enables landscape mode.
+- **Lengths:** dimensions and margins accept `mm`, `cm`, `in`, `pt`, `px`, or `pc`,
+  such as `210mm` or `8.5in`. **Unitless numbers mean millimetres in this plugin**,
+  unlike direct Gotenberg calls. Values are converted to inches. The maximum
+  length is 2000 mm; page dimensions must be positive.
+- **Margins:** `margin_top`, `margin_right`, `margin_bottom`, and `margin_left`
+  are independently optional and may be zero. Choose margins that fit the page.
+- **Scale:** `scale` accepts 0.1–2; for example, `0.9` means 90%.
+- **Backgrounds:** `print_background` prints the page background on `html`/`body`.
+  `omit_background` removes the default white background. Gotenberg documents
+  enabling both for transparent PDFs.
+- **CSS page size:** `prefer_css_page_size: true` lets `@page` define the size.
+  Otherwise Chromium uses the configured paper size and scales as needed.
+  CSS page orientation can still affect the result, and `@page` margins can
+  override form-field margins; review custom CSS if settings appear ineffective.
+- **Page selection:** `single_page` produces one page as tall as the content;
+  `native_pages` selects ranges such as `'1-5, 8, 11-13'`.
+- **Media:** `emulated_media_type` accepts `print` or `screen`.
+  `emulated_media_features` is a mapping such as `{prefers-color-scheme: dark}`.
+- **Structure:** `native_bookmarks` generates bookmarks from headings and, according
+  to Gotenberg, implies tags. `native_tagged_pdf` controls PDF structure tags for
+  screen readers; tags alone do not guarantee accessibility conformance.
+- **Wait conditions:** `wait_delay` (for example, `500ms` or `2s`),
+  `wait_for_selector`, `wait_for_expression`, `wait_for_window_status`,
+  `skip_network_idle_event`, and `skip_network_almost_idle_event`.
+  Usually unnecessary for static snapshots. Waits count against Gotenberg's
+  server-side API timeout; `wait_delay` must be shorter than that timeout.
+  The plugin's `gotenberg.timeout` separately limits the HTTP request.
+  These settings do **not** enable JavaScript.
+- **Failure conditions:** `fail_on_http_status_codes`,
+  `fail_on_resource_http_status_codes`, `ignore_resource_http_status_domains`,
+  and `fail_on_console_message_types` are lists sent as JSON.
+  Console types are `log`, `debug`, `info`, `warning`, `error`, and `assert`.
+  Status codes must be 100–599; Gotenberg treats `499` as the whole 4xx range,
+  for example. `fail_on_resource_loading_failed` and
+  `fail_on_console_exceptions` are optional booleans.
+
+Arbitrary form fields, browser cookies, page HTTP credentials, `downloadFrom`,
+archives, and `stages` are not forwarded. The plugin accepts a successful response
+only if its body starts with the PDF signature; it does not perform full PDF
+validation. Separate `header.html`/`footer.html` uploads are not implemented.
+
+### Additional stylesheets
 
 ```yaml
 pdf:
   format: A4
   landscape: false
-  margin_top: 20
-  margin_bottom: 20
+  margin_top: 20mm
+  margin_bottom: 20mm
   stylesheets:
     - 'theme://css/pdf.css'
     - 'user://assets/pdf-overrides.css'
@@ -130,258 +331,115 @@ table { font-size: 8pt; }
 .new-page { break-before: page; }
 ```
 
-Die Dateien werden nach dem Basis-CSS und in Listenreihenfolge in den
-HTML-Snapshot eingebettet; der Twig-Block `styles` folgt zuletzt. Erlaubt sind
-lokale `.css`-Dateien aus Theme-, Plugin- und `user/assets`-Verzeichnissen über
-`theme://`, `plugin://` oder `user://`. Fehlende/unzulässige Dateien führen zu
-503, Größenüberschreitungen zu 413. CSS zählt zum HTML-Größenlimit.
+Stylesheets are embedded after the base CSS, in list order; the Twig `styles`
+block comes last. Only local `.css` files within permitted theme, plugin and
+`user/assets` directories are allowed, using `theme://`, `plugin://`, or `user://`.
+Missing or disallowed files cause 503; exceeding the HTML/CSS size limit causes 413.
 
-Es erfolgen **keine HTTP-Downloads**, auch nicht für Stylesheets der normalen
-Website. Relative `url(...)`-Verweise und `@import` werden nicht nachgeladen oder
-automatisch eingebettet. Bilder/Schriften im CSS bei Bedarf als passende Data-URLs
-bereitstellen; externe Ressourcen bleiben durch die Content Security Policy
-gesperrt. CSS-Konfiguration ist vertrauenswürdiger Betreiber-Code und wird nicht
-aus Seiteninhalten übernommen.
+There are **no HTTP downloads**, including for the website's normal stylesheets.
+Relative `url(...)` references and `@import` are not fetched or automatically
+embedded. Supply CSS images/fonts as appropriate data URLs if needed; external
+resources remain blocked by the Content Security Policy.
+Configured CSS is trusted operator code, not taken from page content.
 
-## Asynchroner Ablauf / kein PDF-Cache
+## Templates and content
 
-```text
-POST Auftrag → 202 + ID
-                    ↓
-       CLI-Prozess → Gotenberg → temporäres PDF
-                    ↓
-GET Status → ready → GET PDF → 200 application/pdf
-```
+Override `templates/pdf/base.html.twig` and `templates/pdf/page.html.twig` at the
+same paths in the active theme. They are independent of the website layout.
 
-Die Web-API kontaktiert Gotenberg **nicht** und wartet weder auf Konvertierung
-noch Worker-Sperren. Beim POST werden Seitenrechte geprüft und Markdown/Shortcodes
-im aktuellen Benutzerkontext in einen HTML-Snapshot gerendert. Diese lokale
-Vorbereitung geschieht noch im Webrequest; die teure Chromium-/PDF-Konvertierung
-findet ausschließlich in einem sofort gestarteten, abgekoppelten CLI-Prozess statt.
-Der Webrequest wartet höchstens fünf Sekunden auf die Startbestätigung von
-PHP/Grav, **nicht** auf die Konvertierung. Weder `onShutdown` noch
-`fastcgi_finish_request()` werden verwendet.
+| Variable | Content |
+| --- | --- |
+| `page` | The exported Grav page |
+| `export_content` | Sanitized page HTML; render with `|raw` |
+| `export_landscape` | Configured orientation, or `false` when unset |
+| `export_styles` | Embedded operator CSS; render with `|raw` inside `<style>` |
+| `export_page_css` | Empty compatibility variable; size/margins use optional Gotenberg fields |
 
-Jeder POST erzeugt einen neuen Auftrag, auch für dieselbe Seite. Es gibt weder
-PDF-Wiederverwendung noch einen synchronen Fallback. Eingabe, PDF und Status liegen
-nur als kurzlebige Auftragsdateien in `user/data/page-export/` und werden spätestens
-beim nächsten Auftrag oder Worker-Durchlauf nach Ablauf der TTL gelöscht. Ohne
-weitere Aktivität erfolgt keine zeitgesteuerte Dateilöschung; abgelaufene Aufträge
-sind trotzdem sofort nicht mehr abrufbar. Die TTL zählt ab
-Auftragserstellung, einschließlich Wartezeit. Alle Antworten setzen `Cache-Control:
-private, no-store`. Wiederholter Download desselben Auftrags ist innerhalb der TTL
-möglich. Ein PDF ist ein Snapshot, keine Live-Ansicht späterer Seitenänderungen.
+Use `export_content` rather than rendering `page.content` again.
+Remove fixed `@page` rules from older overrides if they interfere with Gotenberg
+settings. Templates are trusted operator code and must preserve the security
+boundaries of the bundled template, including its restrictive Content Security Policy.
 
-Das Spool-Verzeichnis enthält vertrauliche Inhalte: **`user/data/` muss im Webserver
-gesperrt sein**, darf nicht per CDN ausgeliefert werden und sollte aus Backups
-ausgeschlossen werden. Verzeichnisse werden mit 0700, Dateien mit 0600 erstellt.
-Webprozess und CLI-Prozess müssen mit derselben UID arbeiten und dasselbe lokale
-Dateisystem verwenden. Keine Unterstützung für verteilte/NFS-Queues.
+The default output contains the title, optional description and page content,
+without navigation. Tabs with matching ARIA tab/panel markup retain their labels.
+The bundled CSS expands `.doc-tab-panel` and `.doc-accordion-content`, and native
+`details` elements are converted to fully visible content. Other shortcode markup
+may require custom CSS. Child pages and their overviews are not automatically
+included; any content rendered by the page itself remains part of the snapshot.
 
-## Sofortiger Hintergrundprozess
+Colors, fonts and other layout details can be changed through additional CSS.
+Repeated native PDF headers/footers and automatic page numbering are not provided;
+theme overrides alone do not add Gotenberg's separate header/footer uploads.
 
-Jeder erfolgreiche POST startet genau diesen bestehenden CLI-Befehl für seinen
-Auftrag, ohne dauerhaft laufenden Worker und ohne Scheduler:
+Local PNG, JPEG, GIF and WebP images are embedded as data URLs, up to 5 MiB per
+image and subject to the total HTML limit. Permitted locations are the page's own
+directory (direct files only), `user/images`, `user/assets`, and Grav's image cache.
+Paths are checked with `realpath()`; files in child-page directories are not
+allowed merely because they are descendants of the exported page.
+
+External images, source data-URL images, SVG and active embeds are not loaded.
+Unavailable images are replaced with an alt-text or fallback notice.
+Scripts, stylesheets, inline styles and event handlers in page content are removed,
+as are video/iframe elements. Test representative pages with complex tables or
+shortcodes before deployment.
+
+## Security
+
+- **Block web access to `user/data/`**, do not serve it through a CDN, and consider
+  excluding the spool from backups: it contains confidential page snapshots/PDFs.
+- Spool/job directories are created with mode `0700`; written job data and PDF files
+  are set to `0600`. Lock files use the process umask, so do not rely on all files
+  having mode `0600`. Existing directory permissions are not repaired automatically.
+- Do not expose Gotenberg publicly. Disable Chromium JavaScript with
+  `--chromium-disable-javascript=true` and block outbound network access at the
+  infrastructure level. The bundled document requires no network access.
+- No Grav session cookies or user credentials are forwarded to Gotenberg.
+  The configured Gotenberg Basic Auth credentials authenticate the conversion
+  request only.
+- Preserve these restrictions in custom Twig templates and trusted CSS. The plugin's
+  sanitization and CSP are not a substitute for service/network isolation.
+- Apply reverse-proxy rate limits, especially when anonymous exports are enabled.
+
+## Troubleshooting and logging
+
+API and background processing use Grav's logger (`$grav['log']`, normally
+`logs/grav.log`). Messages start with `Page Export`; job-specific messages include
+the job ID.
+
+- **Debug:** snapshot preparation, queueing, status reads, process dispatch/PID,
+  startup acknowledgement, worker lifecycle, queue scans, skipped locks and
+  conversion steps.
+- **Info:** job processing start and completion, including final state.
+- **Error:** configuration, queue, process startup, worker and conversion failures,
+  and detected interruptions. Exceptions are attached as log context.
+
+If your log handler filters debug messages, lower its minimum level to `debug`
+for diagnosis. HTML, PDF contents and Gotenberg credentials are not intentionally
+logged.
+
+For a job stuck in `queued`, run this from the Grav root as the web process's UID:
 
 ```sh
-/usr/bin/php bin/plugin page-export worker --once --job=<job-id> --env=<grav-umgebung>
+bin/plugin page-export worker --once --job=<job-id> --env=<grav-environment>
 ```
 
-Das Plugin erkennt PHP-CLI automatisch über Symfonys `PhpExecutableFinder`.
-Bei Bedarf unter **PHP-CLI-Pfad** (`background.php_binary`) einen absoluten
-Pfad setzen. Es muss ein CLI-Binary sein, nicht `php-fpm` oder `php-cgi`.
-Die aktuelle Grav-Umgebung wird übergeben, damit dieselbe Konfiguration gilt.
-CLI-PHP benötigt dieselben Erweiterungen wie Web-PHP.
+Replace the placeholders with the job ID and active Grav environment; omit
+`--env` when no explicit environment is needed. Without `--job`, `--once`
+processes at most one available job.
 
-Voraussetzungen sind ein POSIX-System mit `nohup`, freigegebenes PHP-`exec()`,
-ein ausführbares PHP-CLI sowie Schreibrechte auf Gravs Daten- und Logverzeichnis.
-Der Start erfolgt mit vollständig maskierten Argumenten aus dem Grav-Verzeichnis.
-Alle Standard-Streams werden umgeleitet; `nohup` schützt vor SIGHUP. Hosting oder
-Container müssen Kindprozesse nach Ende des Webrequests weiterlaufen lassen.
-Ein Container-Neustart oder SIGKILL kann einen Export weiterhin abbrechen;
-es gibt bewusst keinen automatischen Wiederholungs- oder Scheduler-Fallback.
-
-Der CLI-Worker bestätigt seinen erfolgreichen Bootstrap über eine kurzlebige
-Datei im Auftragsverzeichnis. Fehlt diese Bestätigung nach fünf Sekunden oder
-schlägt der Start fehl, antwortet die API mit **503** und markiert den Auftrag als
-`failed`, sofern er nicht inzwischen von einem Worker übernommen wurde.
-Frühe PHP-/Grav-Startfehler landen in `logs/page-export-worker.log`.
-
-Eine nicht blockierende Sperre je Auftrag verhindert Doppelverarbeitung.
-Beim nächsten Status-/Downloadabruf oder manuellen Worker-Lauf wird ein freigegebener
-`processing`-Auftrag als fehlgeschlagen markiert, nicht automatisch erneut
-konvertiert. Ein neuer POST kann den Export wiederholen. Harte Konvertierungs- und
-Größenlimits begrenzen belegte Ressourcen.
-
-Für manuelle Diagnose im Grav-Hauptverzeichnis:
-
-```sh
-bin/plugin page-export worker --once --job=<job-id> --env=<grav-umgebung>
-```
-
-Ohne `--job` verarbeitet `--once` höchstens einen verfügbaren Auftrag.
-Eine bisher eingerichtete systemd-/Supervisor-Instanz des Plugin-Workers wird
-nicht mehr benötigt. Es wird kein Grav-Scheduler-Job mehr registriert.
-
-### Logging / Diagnose bei `queued`
-
-API und Hintergrundverarbeitung verwenden Gravs Logging-System (`$grav['log']`, normalerweise
-`logs/grav.log`). Alle Meldungen beginnen mit `Page Export`; auftragsbezogene
-Meldungen enthalten die Job-ID.
-
-- **Debug:** HTML-Vorbereitung, Einreihen, Statusabfragen, Prozessstart mit PID,
-  Startbestätigung, Worker-Start/-Ende,
-  Queue-Prüfung, übersprungene Sperren und Konvertierungsschritte.
-- **Info:** Start und Ende der Job-Verarbeitung, einschließlich Endstatus.
-- **Error:** Konfigurations-, Queue-, Prozessstart-, Worker- und Konvertierungsfehler sowie
-  erkannte Prozessabbrüche; Exceptions werden als Log-Kontext übergeben.
-
-Gravs Standard-Dateilogger erfasst auch Debug-Meldungen. Bei einem angepassten
-Log-Handler muss dessen Mindest-Level für die Diagnose auf `debug` stehen.
-
-Bleibt ein Auftrag `queued`, im Grav-Hauptverzeichnis
-`bin/plugin page-export worker --once --job=<job-id> --env=<grav-umgebung>`
-unter derselben UID wie den Webprozess ausführen und die Logs anhand der Job-ID
-prüfen. Bei Startfehlern zusätzlich `logs/page-export-worker.log`, PHP-CLI-Pfad,
-`nohup`, `exec()` und Verzeichnisrechte prüfen.
-Eine Meldung `job queued`
-ohne anschließendes `job started` bedeutet, dass der Auftrag noch nicht zur
-Verarbeitung übernommen wurde. Der API-Aufruf startet die CLI-Verarbeitung,
-führt aber selbst keine Konvertierung aus.
-HTML, PDF-Inhalte und Gotenberg-Zugangsdaten werden nicht gezielt protokolliert.
-
-## API
-
-Die folgenden Pfade sind relativ zum konfigurierten API-Präfix (normalerweise
-`/api/v1`). Die Export-Endpunkte stehen immer auch anonymen Besuchern zur Verfügung,
-ohne zusätzliche Freischaltung. Ein Frontend-Login genügt für zugängliche geschützte
-Seiten; Backend-Rechte wie `api.access` oder `api.pages.read` sind nicht erforderlich.
-Bei mitgesendeten API-Keys müssen die Scopes weiterhin `api.pages.read` erlauben.
-Das API-Plugin übernimmt die optionale Authentifizierung und sein übliches Rate-Limit.
-Die installierte API-Version muss `onApiCollectPublicRoutes` mit methodenbezogenen
-Einträgen und optionaler Authentifizierung unterstützen.
-
-Es werden ausschließlich veröffentlichte, aufrufbare Seiten exportiert.
-Es gelten die Frontend-Zugriffsregeln aus `access:` im Seiten-Header, nicht die
-Backend-Bearbeitungsrechte unter `permissions:`. Mit aktivem
-Login-Dienst wird dessen `isUserAuthorizedForPage()` verwendet, einschließlich
-zusätzlicher Autorisierungs-Hooks. Ohne Login-Dienst werden die Header-Regeln
-ebenfalls geprüft (kein Freigabe-Fallback bei geschützten Seiten).
-
-Unterstützt werden flache und verschachtelte Regeln sowie Berechtigungslisten,
-mit Gravs ODER-Verknüpfung und expliziten `true`-/`false`-Werten. Die Auswertung
-erfolgt über `user.authorize()`, einschließlich der Benutzergruppen. Bei
-aktiviertem `plugins.login.parent_acl` bzw. `login.parent_acl` im Seiten-Header
-werden ohne eigene Regeln die nächstgelegenen Elternregeln verwendet.
-Fehlender Zugriff ergibt 403, auch wenn bereits ein fertiges PDF vorliegt.
-
-Bei angemeldeten Benutzern ist ein Auftrag an den Benutzernamen gebunden.
-Anonyme Aufträge sind an ein zufälliges, nur für Exporte verwendetes Browser-Cookie
-(`page_export_owner`, HttpOnly, SameSite=Strict, bei HTTPS Secure) gebunden.
-Status und Download benötigen dasselbe Cookie; andere Besucher bekommen auch mit
-bekannter ID keinen Zugriff. Ohne Cookies ist der anonyme Abruf nicht möglich.
-Das Cookie ist ein Sitzungscookie; es wird keine Grav-Anmeldung benötigt.
-`queue.max_jobs_per_user` gilt für Gäste je Export-Cookie; das globale Queue-Limit
-gilt weiterhin für alle. Gegen Cookie-Wechsel und gezielte Überlastung zusätzlich
-ein IP-basiertes Rate-Limit am Reverse Proxy verwenden.
-
-POST erfordert `Content-Type: application/json`. Browser-Anfragen mit fremdem
-`Origin` oder `Sec-Fetch-Site: cross-site` werden als CSRF-Schutz abgelehnt,
-auch wenn API-CORS die Herkunft ansonsten erlauben würde.
-
-### Auftrag erstellen
-
-```http
-POST /api/v1/page-export
-Content-Type: application/json
-
-{"route":"/wissen/beispiel","lang":"de"}
-```
-
-`lang` ist optional. Es werden nur bekannte Grav-Sprachen akzeptiert.
-
-```http
-HTTP/1.1 202 Accepted
-Retry-After: 2
-Cache-Control: private, no-store, max-age=0
-
-{"id":"32-stellige-hex-id","state":"queued","created_at":1795430000,"expires_at":1795430900}
-```
-
-Ungültige Eingaben: 400; zu große Inhalte: 413; belegte/volle Queue oder
-Benutzerlimit: 429 mit `Retry-After`; ungültige Gotenberg-Konfiguration oder
-fehlgeschlagener CLI-Prozessstart: 503.
-Nicht vorhandene/nicht veröffentlichte Seiten: 404. Authentifizierungs- und
-Berechtigungsfehler: 403. Fehlendes/fremdes Export-Cookie bei Status/Download: 404.
-
-### Status
-
-```http
-GET /api/v1/page-export/jobs/{id}
-```
-
-Antwort mit `id`, `state`, `created_at`, `expires_at` und bei Fehlern `error`.
-Zustände: `queued`, `processing`, `ready`, `failed`. Status-Polling stößt
-**keine** Konvertierung an. Abgelaufene/fremde/unbekannte Aufträge: 404.
-Seitenrechte werden bei **jedem** Status- und Downloadabruf erneut geprüft.
-
-### PDF herunterladen
-
-```http
-GET /api/v1/page-export/jobs/{id}/pdf
-```
-
-- `ready`: 200, `Content-Type: application/pdf`, `Content-Disposition: attachment`
-- noch nicht fertig: 202 mit Status-JSON und `Retry-After: 2`
-- fehlgeschlagen: 409 mit Status-JSON; einen neuen Auftrag anlegen
-- abgelaufen/fremd/unbekannt: 404
-
-## Vorlagen und Inhalte
-
-Die Plugin-Vorlagen `templates/pdf/base.html.twig` und `templates/pdf/page.html.twig`
-lassen sich im aktiven Theme unter denselben Pfaden überschreiben. Sie sind
-unabhängig vom Website-Layout. Verfügbar sind `page`, `export_content` (bereinigtes
-HTML), `export_landscape` (ohne Vorgabe `false`) und `export_styles`
-(eingebettetes Betreiber-CSS). `export_styles` mit `|raw` innerhalb eines
-`<style>`-Elements ausgeben. `export_page_css` bleibt aus Kompatibilitätsgründen
-vorhanden, ist aber leer: Papierformat und Ränder werden nur als optionale
-Gotenberg-Formfelder übertragen. Alte Theme-Overrides mit festen `@page`-Regeln
-bei Bedarf entfernen, damit sie die Gotenberg-Optionen nicht übersteuern.
-Für Inhalte `export_content` verwenden, nicht erneut
-`page.content` rendern. Vorlagen gelten als vertrauenswürdiger Betreiber-Code.
-Das Basislayout enthält eine restriktive Content Security Policy.
-
-Standard: Gotenberg-Papierformat, Titel, Beschreibung und Seiteninhalt, ohne Navigation. Tabs werden
-mit ihren Beschriftungen untereinander angezeigt, Akkordeons und native Details
-vollständig geöffnet. Kapitel exportieren zunächst nur ihren eigenen Inhalt,
-**nicht** ihre Unterseiten oder deren Übersichten. Farben, Schriften und andere
-Layoutdetails lassen sich über die zusätzlichen CSS-Dateien anpassen.
-Kopf-/Fußzeilen und Seitenzahlen benötigen eigene Theme-Anpassungen.
-
-Lokale PNG-, JPEG-, GIF- und WebP-Bilder werden als Data-URLs eingebettet
-(höchstens 5 MiB je Bild). Erlaubt sind Dateien im eigenen Seitenordner, in
-`user/images`, `user/assets` und Gravs Bildcache. Symlinks werden über `realpath()`
-geprüft. Dateien aus Unterseiten sind nicht allein wegen ihrer Lage unterhalb
-der Seite freigegeben. Externe Bilder, SVG und aktive Einbettungen werden nicht
-geladen; nicht verfügbare Bilder erhalten einen Texthinweis. JavaScript, fremde
-Stylesheets, Inline-Styles und Eventhandler aus Seiteninhalten werden entfernt.
-Videos/iframes werden nicht exportiert. Bei komplexen Tabellen/Shortcodes die
-Darstellung anhand repräsentativer Seiten prüfen.
-
-**Gotenberg absichern:** Dienst nicht öffentlich exponieren, Chromium-JavaScript
-deaktivieren (`--chromium-disable-javascript=true`) und ausgehende Netzwerkzugriffe
-auf Infrastruktur-Ebene sperren. Das mitgelieferte Dokument benötigt kein Netz.
-Keine Wiki-Cookies oder Benutzerzugangsdaten werden an Gotenberg weitergereicht.
-Angepasste Twig-Vorlagen müssen diese Sicherheitsgrenzen ebenfalls erhalten.
+Check logs by job ID. A `job queued` message without `job started` means the job
+has not yet been claimed. For launch failures, also check
+`logs/page-export-worker.log`, the PHP CLI path and extensions, `nohup`, `exec()`,
+and data/log directory permissions.
 
 ## Tests
 
-Ohne laufendes Grav oder zusätzliche Composer-Abhängigkeiten:
+Run without a live Grav installation or additional Composer dependencies:
 
 ```sh
 php tests/run.php
 ```
 
-Die Tests verwenden API-Vertrags-Stubs und einen lokalen Gotenberg-Mock; zusätzlich
-ist vor Produktivbetrieb ein Integrationstest mit der installierten API-Version,
-geschützten Wiki-Seiten und einem echten Gotenberg-Dienst erforderlich.
+The tests use API contract stubs and a local Gotenberg mock. Before production use,
+also run integration tests with the installed API version, protected pages and a
+real Gotenberg service.
